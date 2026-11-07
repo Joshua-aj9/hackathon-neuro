@@ -5,9 +5,9 @@ over time, so check the Research Computing Service docs if anything below fails.
 
 ## 1. Log in
 ```bash
-ssh <your_imperial_username>@login.hpc.imperial.ac.uk
+ssh <your_imperial_username>@login.cx3.hpc.imperial.ac.uk
 ```
-Off campus you need the Imperial VPN first. Log-in nodes are for setup only: never train there.
+Needs the college network or Unified Access (Zscaler). WSL does not go through Zscaler by default, so run ssh/scp from Windows PowerShell or enable WSL mirrored networking. Log-in nodes are for setup only: never train there.
 
 ## 2. One-time setup (on the HPC)
 ```bash
@@ -23,7 +23,7 @@ conda activate neuro && pip install torch   # pick the CUDA build per pytorch.or
 ## 3. Copy the preprocessed data up (from your Ubuntu machine)
 The `.npz` files aren't in git. From the repo root on your laptop:
 ```bash
-rsync -avP data/preprocessed/ <user>@login.hpc.imperial.ac.uk:~/hackathon-neuro/data/preprocessed/
+rsync -avP data/preprocessed/ <user>@login.cx3.hpc.imperial.ac.uk:~/hackathon-neuro/data/preprocessed/
 ```
 
 ## 4. Submit and monitor
