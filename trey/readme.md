@@ -10,6 +10,7 @@ Cleaning up the data:
 - Preprocessing stuff:
     - 0.5 and 30 Hz bandpass
     - Average-mastoid reference: subtract LMAST / 2, then drop LMAST (29 EEG channels)
+    - Divide EEG and EOG by 1 / std(filtered LMAST) per trial, so saved signal features are unitless
     - Flash epochs use [-100 ms, +600 ms), giving 350 samples at 500 Hz; flash IDs are 0–9
     - EOG-regression-cleaned copies are saved separately for eye-movement control
     - `--causal` uses forward-only filtering and writes to a separate output folder

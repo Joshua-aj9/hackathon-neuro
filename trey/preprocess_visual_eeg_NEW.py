@@ -18,7 +18,7 @@ The standard and --causal runs save separate folders; both also save an
 EOG-regression-cleaned copy in a companion *_eog_cleaned folder. Epochs contain
 29 EEG channels after average-mastoid re-reference and LMAST removal.
 Only the first bciexp cell is processed; the monocular experiment is ignored.
-No trial concatenation, learned normalization, flash averaging or data splitting.
+No trial concatenation, cohort-fitted normalization, flash averaging or data splitting.
 No automatic ICA/rejection. The optional EOG-regression copy is a basic
 per-trial control and should be evaluated separately from the uncleaned data.
 
@@ -189,6 +189,8 @@ def process(exp, subject, kind, args):
                      '4th order Butterworth bandpass 0.5-30 Hz, forward/backward per trial'),
           'reference': 'EEG minus 0.5 * left mastoid; original right mastoid is implicit zero',
           'dropped_channel': ch_names[lm],
+          'scaling': 'After filtering, divide EEG and EOG by the per-trial population SD of the filtered LMAST signal before re-reference; output is unitless',
+          'trial_scaling_factors': [],
           'eog_cleaning': 'Per-trial linear regression on filtered HEOG/VEOG; EOG-predicted EEG component subtracted',
           'causal_filter': bool(args.causal),
           'baseline_seconds': [-0.1, 0.0], 'baseline_end_exclusive': True,
@@ -211,12 +213,20 @@ def process(exp, subject, kind, args):
             qc['nonfinite_trials'].append(t + 1)
             continue
         x = x * factor
-        # Recordings are relative to right mastoid. Subtracting half of LMAST
-        # gives the average-mastoid reference; then drop the LMAST channel.
-        x = x - 0.5 * x[lm:lm + 1]
+        # Filter the full trial, then scale all voltage channels using the
+        # standard deviation of filtered LMAST before re-referencing.
         x = filter_fn(sos, x, axis=-1)
         e = filter_fn(sos, e * factor, axis=-1)
+        lmat_std = float(np.std(x[lm]))
+        if not np.isfinite(lmat_std) or lmat_std <= np.finfo(np.float32).tiny:
+            raise ValueError(f'Trial {t + 1}: invalid LMAST standard deviation {lmat_std}')
+        scale = 1.0 / lmat_std
+        qc['trial_scaling_factors'].append(scale)
+        # Recordings are relative to right mastoid. Subtracting half of LMAST
+        # gives the average-mastoid reference; then drop LMAST.
+        x = (x - 0.5 * x[lm:lm + 1]) * scale
         x = np.delete(x, lm, axis=0)
+        e = e * scale
         design = np.column_stack((np.ones(e.shape[1]), e.T))
         coefficients = np.linalg.lstsq(design, x.T, rcond=None)[0]
         x_clean = x - (design[:, 1:] @ coefficients[1:]).T
@@ -241,7 +251,7 @@ def process(exp, subject, kind, args):
     result = dict(X=np.stack(xs), eog=np.stack(es), subject=np.asarray(subject),
                   ch_names=np.asarray([name for i, name in enumerate(ch_names) if i != lm]),
                   eog_ch_names=np.asarray(['HEOG', 'VEOG']),
-                  sfreq=np.asarray(fs), times=times, units=np.asarray('uV'),
+                  sfreq=np.asarray(fs), times=times, units=np.asarray('unitless'),
                   experiment=np.asarray(kind), source=np.asarray('PUBLIC DATASET'))
     for col, key in enumerate(['y', 'run', 'sessID', 'trial', 'flash', 'onset_sample', 'stim_channel']):
         result[key] = metadata[:, col]

@@ -9,7 +9,7 @@ from braindecode.models import EEGNet
 from itertools import product
 
 # Load data
-data_dir = Path(__file__).resolve().parent / "preprocessed"
+data_dir = Path(__file__).resolve().parent / "preprocessed_eog_cleaned"
 requested_train_p = list(range(1, 13))
 TRAIN_P = [i for i in requested_train_p if (data_dir / f"P{i:02d}_blur.npz").is_file()]
 missing_train_p = sorted(set(requested_train_p) - set(TRAIN_P))
@@ -17,7 +17,11 @@ VAL_P = [i for i in range(13, 17)]
 TEST_P = [i for i in range(17, 19)]
 
 # Fixed parameters for the EEGNet model
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+if not torch.cuda.is_available():
+    raise RuntimeError("CUDA is required for training, but PyTorch cannot access a CUDA device.")
+device = torch.device("cuda:0")
+torch.cuda.set_device(device)
+print(f"Training on CUDA device: {torch.cuda.get_device_name(device)}")
 N_CHANS = 29
 N_TIMES = 350 # -100 ms through just before +600 ms at 500 Hz
 N_OUTPUTS = 3
@@ -59,8 +63,8 @@ assert output.shape == (16, N_OUTPUTS)
 # Finetuning loop
 
 ## Hyperparameters
-epochs = 20 # Probably won't make significant difference
-alpha = [1e-2, 1e-3, 1e-4]
+epochs = 10 # Probably won't make significant difference
+alpha = [1e-3, 1e-4]
 beta1_values = [0.8, 0.9, 0.95]
 beta2_values = [0.9, 0.99, 0.999]
 batch_size = 8
