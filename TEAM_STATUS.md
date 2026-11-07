@@ -11,13 +11,25 @@
 | | **Stay: blur detection** | **Pivot: eyes-free yes/no BCI** |
 |---|---|---|
 | Claim | Detect simulated blur from 30 s of EEG in a new person | Answer yes/no by covertly attending to green (yes) or red (no), no eye movement |
-| Best result so far | **0.84** blurred-vs-normal, **0.64** 3-class per 30 s recording (EEGNet + alignment, LOSO) | Not measured yet (feasibility test running) |
+| Best result so far | **0.84** blurred-vs-normal, **0.64** 3-class per 30 s recording (EEGNet + alignment, LOSO) | **0.837** yes/no per 10-flash trial (~7.5 s), simplest model (binned LR), LOSO, no calibration. EOG-cleaned EEG: **0.815**. EOG only: 0.654 (some eye drift; see §1b) |
 | Weakness | Moderate vs heavy blur barely separable in EEG (0.55); binary blur detection has a weak moat (optical photoscreeners exist) | Covert-attention ERPs are small; cross-subject on 8 channels unknown |
 | Reuse | Everything | ~90%: same data, harness, EEGNet, alignment, EOG control, Unicorn model, and the same red/green stimulus |
 | Labels | `cond` 0/1/2 | `expected` = yes/no per trial (120 of 144 trials); `targetside` = attended side per flash |
 | Use case | Vision screening for people who can't read a chart | Communication for locked-in / ALS patients; zero calibration for new users; robust to blurred vision (the dataset's own title) |
 
 The blur work becomes the robustness analysis in the pivot ("does yes/no decoding survive NV/MDV/HDV?"), so nothing is wasted.
+
+### 1b. Pivot feasibility (PUBLIC DATASET, binned LR, 18-fold LOSO, chance 0.5)
+| Input | Per flash | Per trial (10 flashes, ~7.5 s) | Trial by blur NV / MDV / HDV |
+|---|---|---|---|
+| EEG 30 ch (raw) | 0.630 ± 0.046 | **0.837 ± 0.079** (range 0.67–0.95) | 0.831 / 0.864 / 0.817 |
+| EEG 30 ch, EOG-cleaned | 0.626 ± 0.043 | **0.815 ± 0.083** (range 0.66–0.93) | 0.801 / 0.851 / 0.793 |
+| EOG only (control) | 0.555 ± 0.038 | 0.654 ± 0.080 | 0.651 / 0.642 / 0.668 |
+
+- Labels: per-flash attended side from `targetside` at each flash onset; trial answer from `expected` (1,080 yes / 1,080 no trials). Checked consistent for all 18 (yes + green-left layout → attended left, etc.).
+- For a given flash layout the screen is identical for yes and no, so the decoder can only use attention (or eyes, hence the EOG control).
+- Trial decision: sum per-flash log-probabilities under the "yes" vs "no" side pattern.
+- Works equally under blurred vision. Not yet tried: EEGNet, alignment, Unicorn 8 channels, information transfer rate. Label extraction and test scripts aren't in the repo yet.
 
 ---
 
