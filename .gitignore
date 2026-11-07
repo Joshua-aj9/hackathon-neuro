@@ -16,3 +16,6 @@ venv/
 Thumbs.db
 .vscode/
 .idea/
+
+# Preprocessing outputs (regenerate locally)
+preprocessed_visual_eeg/
