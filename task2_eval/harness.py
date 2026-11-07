@@ -104,16 +104,53 @@ def _seed_everything(seed):
         pass
 
 
+def _run_fold(model_factory, info, X, y, subject, run, group, k, seed, use_val, fi, label, m,
+              threads=None):
+    """One fold: average each side separately, fit a fresh model, predict test."""
+    if threads:
+        try:
+            import torch
+            torch.set_num_threads(threads)
+        except ImportError:
+            pass
+
+    def avg(mask, s):
+        return average_flashes(X[mask], y[mask], subject[mask], run[mask], k,
+                               group=None if group is None else group[mask], seed=s)
+
+    base = seed * 100_000 + fi * 10
+    tr, te = avg(m["train"], base), avg(m["test"], base + 1)
+    _seed_everything(seed + fi)
+    model = model_factory(info)
+    if use_val and m["val"].any():
+        va = avg(m["val"], base + 2)
+        model.fit(tr["X"], tr["y"], X_val=va["X"], y_val=va["y"])
+    else:
+        model.fit(tr["X"], tr["y"])
+    pred = np.asarray(model.predict(te["X"]))
+    bacc = balanced_accuracy_score(te["y"], pred)
+    return {"fold": {"test": label, "n_train": len(tr["y"]), "n_test": len(te["y"]), "bacc": bacc},
+            "y_true": te["y"], "y_pred": pred,
+            "name": getattr(model, "name", type(model).__name__)}
+
+
+def _print_fold(o):
+    f = o["fold"]
+    print(f"  {f['test']:>10}  train={f['n_train']:5d}  test={f['n_test']:4d}  bacc={f['bacc']:.3f}", flush=True)
+
+
 # --------------------------------------------------------------------------- evaluate
 def evaluate(model_factory, data, *, scheme="loso", k=1, input="eeg", channels=None,
              use_val=False, group_by_stim=True, seed=0, splits=None, name=None,
-             verbose=True) -> dict:
+             verbose=True, n_jobs=1, threads_per_job=None) -> dict:
     """Run one model under the shared protocol. Returns a result dict (see keys below).
 
     input    : "eeg" or "eog" (EOG-only control uses the HEOG/VEOG epochs)
     channels : None = all, "unicorn" = the 8 Unicorn channels, or a list of names
     use_val  : LOSO only; True passes 2 held-out validation participants to fit()
     group_by_stim : average flashes separately per stim channel (flash layout)
+    n_jobs   : run folds in parallel processes (results identical to n_jobs=1)
+    threads_per_job : torch threads per worker (e.g. cores // n_jobs)
     """
     splits = splits or load_splits()
     if input == "eeg":
@@ -136,32 +173,37 @@ def evaluate(model_factory, data, *, scheme="loso", k=1, input="eeg", channels=N
     y, subject, run = data["y"], data["subject"], data["run"]
     group = data["stim_channel"] if group_by_stim else None
 
-    def avg(mask, s):
-        return average_flashes(X[mask], y[mask], subject[mask], run[mask], k,
-                               group=None if group is None else group[mask], seed=s)
-
-    folds, y_true, y_pred = [], [], []
+    jobs = []
     for fi, (label, m) in enumerate(_folds(splits, scheme, subject, y, run, use_val)):
         if not m["train"].any() or not m["test"].any():
             if verbose:
                 print(f"  skip {label}: empty train or test (participants not loaded)")
             continue
-        base = seed * 100_000 + fi * 10
-        tr, te = avg(m["train"], base), avg(m["test"], base + 1)
-        _seed_everything(seed + fi)
-        model = model_factory(info)
-        if use_val and m["val"].any():
-            va = avg(m["val"], base + 2)
-            model.fit(tr["X"], tr["y"], X_val=va["X"], y_val=va["y"])
-        else:
-            model.fit(tr["X"], tr["y"])
-        pred = np.asarray(model.predict(te["X"]))
-        bacc = balanced_accuracy_score(te["y"], pred)
-        folds.append({"test": label, "n_train": len(tr["y"]), "n_test": len(te["y"]), "bacc": bacc})
-        y_true.append(te["y"])
-        y_pred.append(pred)
+        jobs.append((fi, label, m))
+    args = (model_factory, info, X, y, subject, run, group, k, seed, use_val)
+    if n_jobs == 1:
+        outs = []
+        for fi, label, m in jobs:
+            outs.append(_run_fold(*args, fi, label, m, threads=None))
+            if verbose:
+                _print_fold(outs[-1])
+    else:
+        # Folds are independent; each worker averages its own fold and fits a fresh model.
+        # Same seeds as the sequential path, so results do not depend on n_jobs.
+        import os
+        from joblib import Parallel, delayed
+        # Worker processes must be able to import harness/models by name.
+        here = str(Path(__file__).resolve().parent)
+        os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [here, os.environ.get("PYTHONPATH")]))
+        outs = Parallel(n_jobs=n_jobs)(delayed(_run_fold)(*args, fi, label, m, threads=threads_per_job)
+                                       for fi, label, m in jobs)
         if verbose:
-            print(f"  {label:>10}  train={len(tr['y']):5d}  test={len(te['y']):4d}  bacc={bacc:.3f}")
+            for o in outs:
+                _print_fold(o)
+    folds = [o["fold"] for o in outs]
+    y_true = [o["y_true"] for o in outs]
+    y_pred = [o["y_pred"] for o in outs]
+    model_name_from_fold = outs[0]["name"] if outs else None
 
     if not folds:
         raise RuntimeError("no fold could run; load more participants or use scheme='runwise'")
@@ -170,7 +212,7 @@ def evaluate(model_factory, data, *, scheme="loso", k=1, input="eeg", channels=N
     n_correct = int((y_true == y_pred).sum())
     p_ttest = (stats.ttest_1samp(baccs, CHANCE, alternative="greater").pvalue
                if len(baccs) >= 3 else float("nan"))
-    model_name = name or getattr(model, "name", type(model).__name__)
+    model_name = name or model_name_from_fold
     return {
         "model": model_name, "input": input, "channels": ch_label, "k": k, "scheme": scheme,
         "seed": seed, "folds": folds, "n_folds": len(folds),

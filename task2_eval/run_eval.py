@@ -31,6 +31,8 @@ def main():
     ap.add_argument("--eeg", default="raw", help="label for the EEG variant: raw | eog-clean")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no-stim-group", action="store_true", help="average across both flash layouts")
+    ap.add_argument("--n-jobs", type=int, default=1, help="run folds in parallel processes")
+    ap.add_argument("--threads", type=int, default=None, help="torch threads per parallel job")
     ap.add_argument("--results", type=Path, default=RESULTS_PATH)
     ap.add_argument("--no-log", action="store_true")
     ap.add_argument("--table", action="store_true", help="print the results table and exit")
@@ -54,7 +56,8 @@ def main():
     for k in args.k:
         print(f"\n== {name}  k={k}")
         res = evaluate(lambda info: Model(info), data, scheme=args.scheme, k=k, input=args.input,
-                       channels=channels, group_by_stim=not args.no_stim_group, seed=args.seed, name=name)
+                       channels=channels, group_by_stim=not args.no_stim_group, seed=args.seed, name=name,
+                       n_jobs=args.n_jobs, threads_per_job=args.threads)
         print(summary(res))
         if not args.no_log:
             log_result(res, eeg=args.eeg, path=args.results)
