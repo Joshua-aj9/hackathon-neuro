@@ -98,4 +98,34 @@ class BinnedLR:
         return self.clf.predict_proba(self._features(X))
 
 
-MODELS = {"p1n1": P1N1Baseline, "binned": BinnedLR}
+class EEGNetAdapter:
+    """Kojo's EEGNetClassifier (task3_cnn/eegnet.py) under the harness interface.
+
+    Downsamples to 250 Hz (Unicorn rate) inside fit/predict; resampling is a fixed
+    per-epoch operation, so it cannot leak. Per-channel scaling is done by the
+    wrapper from training data only. Fixed 30 epochs, no early stopping, so it
+    trains on train+val like the other models (use_val=False).
+    """
+    name = "eegnet"
+
+    def __init__(self, info, sfreq_out=250.0, epochs=30, seed=0):
+        repo = __import__("pathlib").Path(__file__).resolve().parents[1]
+        import sys
+        sys.path.insert(0, str(repo / "task3_cnn"))
+        from eegnet import EEGNetClassifier
+        from prep import downsample
+        self._down = lambda X: downsample(np.asarray(X, np.float32), info["sfreq"], sfreq_out)
+        self.clf = EEGNetClassifier(sfreq=sfreq_out, epochs=epochs, seed=seed, verbose=False)
+
+    def fit(self, X, y, **_):
+        self.clf.fit(self._down(X), y)
+        return self
+
+    def predict(self, X):
+        return self.clf.predict(self._down(X))
+
+    def predict_proba(self, X):
+        return self.clf.predict_proba(self._down(X))
+
+
+MODELS = {"p1n1": P1N1Baseline, "binned": BinnedLR, "eegnet": EEGNetAdapter}
