@@ -3,6 +3,9 @@
 *.mat
 *.npz
 data/
+trey/matlab_files
+trey/preprocessed
+trey/preprocessed_*
 
 # Python
 __pycache__/
@@ -16,3 +19,6 @@ venv/
 Thumbs.db
 .vscode/
 .idea/
+
+# Preprocessing outputs (regenerate locally)
+preprocessed_visual_eeg/

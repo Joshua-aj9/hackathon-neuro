@@ -13,11 +13,14 @@ Then process all participants:
 Input units MUST be verified with the data provider; the description does not
 specify them. Supply --left-mastoid NAME if its label is not recognized.
 Ambiguous dense axes require --data-axes (e.g. sct = samples, channels, trials).
-Output: one *_blur.npz per participant (conditions 0, 1, 2 only), plus QC JSON.
+Output: *_blur.npz per participant (conditions 0, 1, 2 only), plus QC JSON.
+The standard and --causal runs save separate folders; both also save an
+EOG-regression-cleaned copy in a companion *_eog_cleaned folder. Epochs contain
+29 EEG channels after average-mastoid re-reference and LMAST removal.
 Only the first bciexp cell is processed; the monocular experiment is ignored.
 No trial concatenation, learned normalization, flash averaging or data splitting.
-No automatic ICA/rejection: retain EOG for the confound analysis. EOG cleaning,
-if used, must be implemented and evaluated separately under the chosen splits.
+No automatic ICA/rejection. The optional EOG-regression copy is a basic
+per-trial control and should be evaluated separately from the uncleaned data.
 
 Dataset: Reichert, Morgan & Duerschmid (2026), doi:10.5281/zenodo.22642125,
 CC BY 4.0. Numerical libraries: NumPy and SciPy; optional mat73/Matplotlib.
@@ -33,7 +36,7 @@ import warnings
 
 import numpy as np
 from scipy.io import loadmat
-from scipy.signal import butter, sosfiltfilt
+from scipy.signal import butter, sosfilt, sosfiltfilt
 
 
 def load_file(path):
@@ -173,14 +176,21 @@ def process(exp, subject, kind, args):
     lm = mastoid_index(ch_names, args.left_mastoid)
     factor = {'V': 1e6, 'mV': 1e3, 'uV': 1.0}[args.input_unit]
     sos = butter(4, [0.5, 30], btype='bandpass', fs=fs, output='sos')
-    offsets = np.arange(round(-0.1 * fs), round(0.6 * fs) + 1)
+    # Half-open interval [-100 ms, +600 ms): 350 samples at 500 Hz.
+    offsets = np.arange(round(-0.1 * fs), round(0.6 * fs))
+    filter_fn = sosfilt if args.causal else sosfiltfilt
     times = offsets / fs
     baseline = offsets < 0  # pre-onset samples only, [-100 ms, 0 ms)
-    xs, es, rows = [], [], []
+    xs, xs_clean, es, rows = [], [], [], []
     qc = {'subject': subject, 'experiment': kind, 'source_shapes': describe(exp),
           'left_mastoid': ch_names[lm], 'input_unit': args.input_unit,
-          'filter': '4th order Butterworth bandpass 0.5-30 Hz, forward/backward per trial',
+          'filter': ('4th order Butterworth bandpass 0.5-30 Hz, causal per trial'
+                     if args.causal else
+                     '4th order Butterworth bandpass 0.5-30 Hz, forward/backward per trial'),
           'reference': 'EEG minus 0.5 * left mastoid; original right mastoid is implicit zero',
+          'dropped_channel': ch_names[lm],
+          'eog_cleaning': 'Per-trial linear regression on filtered HEOG/VEOG; EOG-predicted EEG component subtracted',
+          'causal_filter': bool(args.causal),
           'baseline_seconds': [-0.1, 0.0], 'baseline_end_exclusive': True,
           'trials': nt, 'detected_flashes': 0, 'dropped_boundary': 0,
           'nonfinite_trials': [], 'unexpected_flash_count': []}
@@ -201,19 +211,26 @@ def process(exp, subject, kind, args):
             qc['nonfinite_trials'].append(t + 1)
             continue
         x = x * factor
-        # All recorded channels are relative to right mastoid. Keep all 30.
+        # Recordings are relative to right mastoid. Subtracting half of LMAST
+        # gives the average-mastoid reference; then drop the LMAST channel.
         x = x - 0.5 * x[lm:lm + 1]
-        x = sosfiltfilt(sos, x, axis=-1)
-        e = sosfiltfilt(sos, e * factor, axis=-1)
-        for flash, onset in enumerate(onsets, 1):
+        x = filter_fn(sos, x, axis=-1)
+        e = filter_fn(sos, e * factor, axis=-1)
+        x = np.delete(x, lm, axis=0)
+        design = np.column_stack((np.ones(e.shape[1]), e.T))
+        coefficients = np.linalg.lstsq(design, x.T, rcond=None)[0]
+        x_clean = x - (design[:, 1:] @ coefficients[1:]).T
+        for flash, onset in enumerate(onsets):
             idx = onset + offsets
             if idx[0] < 0 or idx[-1] >= x.shape[1]:
                 qc['dropped_boundary'] += 1
                 continue
-            xe, ee = x[:, idx].copy(), e[:, idx].copy()
+            xe, xc, ee = x[:, idx].copy(), x_clean[:, idx].copy(), e[:, idx].copy()
             xe -= xe[:, baseline].mean(axis=-1, keepdims=True)
+            xc -= xc[:, baseline].mean(axis=-1, keepdims=True)
             ee -= ee[:, baseline].mean(axis=-1, keepdims=True)
             xs.append(xe.astype(np.float32))
+            xs_clean.append(xc.astype(np.float32))
             es.append(ee.astype(np.float32))
             # 1/2 denotes trigger channel, 3 denotes simultaneous edges.
             trigger = int(edges[0, onset]) + 2 * int(edges[1, onset])
@@ -222,7 +239,8 @@ def process(exp, subject, kind, args):
         raise ValueError(f'{subject}/{kind}: no complete finite flash epochs')
     metadata = np.asarray(rows, dtype=np.int64)
     result = dict(X=np.stack(xs), eog=np.stack(es), subject=np.asarray(subject),
-                  ch_names=np.asarray(ch_names), eog_ch_names=np.asarray(['HEOG', 'VEOG']),
+                  ch_names=np.asarray([name for i, name in enumerate(ch_names) if i != lm]),
+                  eog_ch_names=np.asarray(['HEOG', 'VEOG']),
                   sfreq=np.asarray(fs), times=times, units=np.asarray('uV'),
                   experiment=np.asarray(kind), source=np.asarray('PUBLIC DATASET'))
     for col, key in enumerate(['y', 'run', 'sessID', 'trial', 'flash', 'onset_sample', 'stim_channel']):
@@ -232,7 +250,11 @@ def process(exp, subject, kind, args):
     counts = list(qc['counts_per_condition'].values())
     qc['class_imbalance_flag'] = min(counts) == 0 or max(counts) > 1.2 * min(counts)
     result['preprocessing_json'] = np.asarray(json.dumps(qc))
-    return result, qc
+    cleaned_result = dict(result)
+    cleaned_result['X'] = np.stack(xs_clean)
+    cleaned_result['preprocessing_json'] = np.asarray(json.dumps({
+        **qc, 'signal': 'EOG-regression-cleaned EEG'}))
+    return result, cleaned_result, qc
 
 
 def plot_erp(result, path):
@@ -240,19 +262,23 @@ def plot_erp(result, path):
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     names = result['ch_names'].tolist()
-    picks = [i for i, n in enumerate(names) if n.upper() in {'O1', 'O2', 'OZ', 'PO7', 'PO8'}]
+    picks = [i for i, n in enumerate(names) if n.upper() in {'OZ', 'PO7', 'PO8'}]
     if not picks:
         warnings.warn('No named occipital channels: plotting mean of all channels')
         picks = list(range(len(names)))
-    fig, ax = plt.subplots(figsize=(8, 4))
-    for c in np.unique(result['y']):
-        waveform = result['X'][result['y'] == c][:, picks].mean(axis=(0, 1))
-        ax.plot(result['times'] * 1000, waveform, label=f'condition {c}')
-    ax.axvline(0, color='black', lw=0.5)
-    ax.axhline(0, color='black', lw=0.5)
-    ax.set(xlabel='Time from flash (ms)', ylabel='Amplitude (µV)',
-           title=f"PUBLIC DATASET: {result['subject']} — {', '.join(names[i] for i in picks)}")
-    ax.legend()
+    fig, axes = plt.subplots(len(picks), 1, figsize=(8, 3 * len(picks)), sharex=True)
+    if len(picks) == 1:
+        axes = [axes]
+    for ax, channel in zip(axes, picks):
+        for c in np.unique(result['y']):
+            waveform = result['X'][result['y'] == c, channel].mean(axis=0)
+            ax.plot(result['times'] * 1000, waveform, label=f'condition {c}')
+        ax.axvline(0, color='black', lw=0.5)
+        ax.axhline(0, color='black', lw=0.5)
+        ax.set(ylabel='Amplitude (uV)', title=names[channel])
+        ax.legend()
+    axes[-1].set_xlabel('Time from flash (ms)')
+    fig.suptitle(f"PUBLIC DATASET: {result['subject']}")
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
@@ -270,6 +296,8 @@ def main():
     parser.add_argument('--inspect', action='store_true')
     parser.add_argument('--plot', action='store_true')
     parser.add_argument('--overwrite', action='store_true')
+    parser.add_argument('--causal', action='store_true',
+                        help='Use forward-only sosfilt and save to a separate *_causal folder')
     args = parser.parse_args()
     if not args.inspect and args.input_unit is None:
         parser.error('--input-unit is required; verify source units before processing')
@@ -287,19 +315,28 @@ def main():
                 print(f'{path.name}/{kind}: {json.dumps(describe(exp))}', flush=True)
                 if args.inspect:
                     continue
-                stem = args.output_dir / f'{path.stem}_{kind}'
-                outputs = [stem.with_suffix('.npz'), stem.with_suffix('.qc.json')]
+                output_dir = (args.output_dir.with_name(args.output_dir.name + '_causal')
+                              if args.causal else args.output_dir)
+                stem = output_dir / f'{path.stem}_{kind}'
+                clean_stem = output_dir.with_name(output_dir.name + '_eog_cleaned') / f'{path.stem}_{kind}'
+                plot_path = stem.with_suffix('.erp.png')
+                outputs = [stem.with_suffix('.npz'), stem.with_suffix('.qc.json'),
+                           clean_stem.with_suffix('.npz'), clean_stem.with_suffix('.qc.json')]
                 if args.plot:
-                    outputs.append(stem.with_suffix('.erp.png'))
+                    outputs.append(plot_path)
                 if not args.overwrite and any(p.exists() for p in outputs):
                     raise FileExistsError(f'{stem}: output exists; use --overwrite to replace')
-                result, qc = process(exp, path.stem, kind, args)
-                args.output_dir.mkdir(parents=True, exist_ok=True)
+                result, cleaned_result, qc = process(exp, path.stem, kind, args)
+                output_dir.mkdir(parents=True, exist_ok=True)
+                clean_stem.parent.mkdir(parents=True, exist_ok=True)
                 np.savez_compressed(outputs[0], **result)
                 outputs[1].write_text(json.dumps(qc, indent=2) + '\n')
+                np.savez_compressed(outputs[2], **cleaned_result)
+                clean_qc = json.loads(str(cleaned_result['preprocessing_json']))
+                outputs[3].write_text(json.dumps(clean_qc, indent=2) + '\n')
                 if args.plot:
-                    plot_erp(result, outputs[2])
-                print(f"Saved {outputs[0]}: {qc['counts_per_condition']}", flush=True)
+                    plot_erp(result, plot_path)
+                print(f"Saved {outputs[0]} and {outputs[2]}: {qc['counts_per_condition']}", flush=True)
                 if qc['class_imbalance_flag'] or qc['unexpected_flash_count'] or qc['nonfinite_trials']:
                     warnings.warn(f'{path.stem}/{kind}: review QC flags in {outputs[1]}')
         except Exception as exc:
