@@ -142,7 +142,7 @@ def _print_fold(o):
 # --------------------------------------------------------------------------- evaluate
 def evaluate(model_factory, data, *, scheme="loso", k=1, input="eeg", channels=None,
              use_val=False, group_by_stim=True, seed=0, splits=None, name=None,
-             verbose=True, n_jobs=1, threads_per_job=None) -> dict:
+             verbose=True, n_jobs=1, threads_per_job=None, align=None) -> dict:
     """Run one model under the shared protocol. Returns a result dict (see keys below).
 
     input    : "eeg" or "eog" (EOG-only control uses the HEOG/VEOG epochs)
@@ -151,6 +151,7 @@ def evaluate(model_factory, data, *, scheme="loso", k=1, input="eeg", channels=N
     group_by_stim : average flashes separately per stim channel (flash layout)
     n_jobs   : run folds in parallel processes (results identical to n_jobs=1)
     threads_per_job : torch threads per worker (e.g. cores // n_jobs)
+    align    : None, "scale" or "ea"; per-participant label-free alignment (align.py)
     """
     splits = splits or load_splits()
     if input == "eeg":
@@ -169,8 +170,11 @@ def evaluate(model_factory, data, *, scheme="loso", k=1, input="eeg", channels=N
             raise ValueError(f"channels not in data: {missing}")
         X = X[:, [names.index(c) for c in channels]]
         names = channels
-    info = {"ch_names": names, "times": np.asarray(data["times"]), "sfreq": data["sfreq"]}
     y, subject, run = data["y"], data["subject"], data["run"]
+    if align is not None:  # per participant, label-free; after channel selection
+        from align import align as _align
+        X = _align(X, subject, align)
+    info = {"ch_names": names, "times": np.asarray(data["times"]), "sfreq": data["sfreq"]}
     group = data["stim_channel"] if group_by_stim else None
 
     jobs = []
