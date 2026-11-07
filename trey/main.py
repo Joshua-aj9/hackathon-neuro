@@ -63,10 +63,10 @@ assert output.shape == (16, N_OUTPUTS)
 # Finetuning loop
 
 ## Hyperparameters
-epochs = 10 # Probably won't make significant difference
-alpha = [1e-3, 1e-4]
-beta1_values = [0.8, 0.9, 0.95]
-beta2_values = [0.9, 0.99, 0.999]
+epochs = 20 # Probably won't make significant difference
+alpha = [1e-2, 1e-3, 1e-4]
+beta1_values = [0.8] # [0.8, 0.9, 0.95]
+beta2_values = [0.9] # [0.9, 0.99, 0.999]
 batch_size = 8
 criterion = torch.nn.CrossEntropyLoss()
 train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)

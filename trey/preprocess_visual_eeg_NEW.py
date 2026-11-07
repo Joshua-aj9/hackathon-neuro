@@ -189,13 +189,30 @@ def process(exp, subject, kind, args):
                      '4th order Butterworth bandpass 0.5-30 Hz, forward/backward per trial'),
           'reference': 'EEG minus 0.5 * left mastoid; original right mastoid is implicit zero',
           'dropped_channel': ch_names[lm],
-          'scaling': 'After filtering, divide EEG and EOG by the per-trial population SD of the filtered LMAST signal before re-reference; output is unitless',
-          'trial_scaling_factors': [],
+          'scaling': 'After filtering, divide EEG and EOG by the participant-level population SD of filtered LMAST samples across all finite trials, before re-reference; output is unitless',
           'eog_cleaning': 'Per-trial linear regression on filtered HEOG/VEOG; EOG-predicted EEG component subtracted',
           'causal_filter': bool(args.causal),
           'baseline_seconds': [-0.1, 0.0], 'baseline_end_exclusive': True,
           'trials': nt, 'detected_flashes': 0, 'dropped_boundary': 0,
           'nonfinite_trials': [], 'unexpected_flash_count': []}
+    # Fit one participant-level scale from every finite trial, then reuse it
+    # for all EEG and EOG samples from this participant.
+    lmat_samples = []
+    for t in range(nt):
+        x_trial = eeg[t]
+        e_trial = np.concatenate([heog[t], veog[t]], axis=0)
+        if not np.isfinite(x_trial).all() or not np.isfinite(e_trial).all():
+            continue
+        filtered_lmat = filter_fn(sos, x_trial[lm] * factor)
+        lmat_samples.append(filtered_lmat)
+    if not lmat_samples:
+        raise ValueError(f'{subject}/{kind}: no finite LMAST samples for participant scaling')
+    participant_lmat_std = float(np.std(np.concatenate(lmat_samples)))
+    if not np.isfinite(participant_lmat_std) or participant_lmat_std <= np.finfo(np.float32).tiny:
+        raise ValueError(f'{subject}/{kind}: invalid participant LMAST standard deviation {participant_lmat_std}')
+    participant_scale = 1.0 / participant_lmat_std
+    qc['participant_lmast_std'] = participant_lmat_std
+    qc['participant_scale_factor'] = participant_scale
     for t in range(nt):
         x, s = eeg[t], stim[t]
         e = np.concatenate([heog[t], veog[t]], axis=0)
@@ -213,20 +230,14 @@ def process(exp, subject, kind, args):
             qc['nonfinite_trials'].append(t + 1)
             continue
         x = x * factor
-        # Filter the full trial, then scale all voltage channels using the
-        # standard deviation of filtered LMAST before re-referencing.
+        # Filter the full trial, then apply the participant-wide scale.
         x = filter_fn(sos, x, axis=-1)
         e = filter_fn(sos, e * factor, axis=-1)
-        lmat_std = float(np.std(x[lm]))
-        if not np.isfinite(lmat_std) or lmat_std <= np.finfo(np.float32).tiny:
-            raise ValueError(f'Trial {t + 1}: invalid LMAST standard deviation {lmat_std}')
-        scale = 1.0 / lmat_std
-        qc['trial_scaling_factors'].append(scale)
         # Recordings are relative to right mastoid. Subtracting half of LMAST
         # gives the average-mastoid reference; then drop LMAST.
-        x = (x - 0.5 * x[lm:lm + 1]) * scale
+        x = (x - 0.5 * x[lm:lm + 1]) * participant_scale
         x = np.delete(x, lm, axis=0)
-        e = e * scale
+        e = e * participant_scale
         design = np.column_stack((np.ones(e.shape[1]), e.T))
         coefficients = np.linalg.lstsq(design, x.T, rcond=None)[0]
         x_clean = x - (design[:, 1:] @ coefficients[1:]).T

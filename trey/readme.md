@@ -10,11 +10,11 @@ Cleaning up the data:
 - Preprocessing stuff:
     - 0.5 and 30 Hz bandpass
     - Average-mastoid reference: subtract LMAST / 2, then drop LMAST (29 EEG channels)
-    - Divide EEG and EOG by 1 / std(filtered LMAST) per trial, so saved signal features are unitless
+    - Divide EEG and EOG by the participant-level std of filtered LMAST (one scale shared across that participant's trials), so saved signal features are unitless
     - Flash epochs use [-100 ms, +600 ms), giving 350 samples at 500 Hz; flash IDs are 0–9
     - EOG-regression-cleaned copies are saved separately for eye-movement control
     - `--causal` uses forward-only filtering and writes to a separate output folder
-    - Current workspace contains P01–P06 and P08–P18; P07 raw data is missing
+    - Process all 18 participants
 
 - Train samples:
     - Put like 100ms before the stim and then include the stim and the 100 ms before + 600ms after the stim (works, no overlap)
